@@ -134,7 +134,6 @@ ckpts
 data
 work_dirs
 .vscode
-*.md
 *.log
 *.html
 ._*
