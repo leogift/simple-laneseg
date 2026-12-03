@@ -1,0 +1,13 @@
+# Runtime extras installed by tools/setup_env.sh.
+# `openlanev2` pins an old ortools; setup_env.sh installs it with --no-deps and
+# a modern ortools + `pywrapgraph` shim, so do not `pip install -r` this file
+# blindly on a machine that already has the verified environment.
+similaritymeasures==0.6.0
+numpy>=1.26,<3
+scipy>=1.8
+ortools>=9.5
+setuptools==69.5.1
+openlanev2==2.1.0
+onnx>=1.14
+onnxruntime>=1.17
+onnxoptimizer>=0.3  # optional: exporter skips fusion if unavailable
