@@ -94,6 +94,16 @@ class LaneSegHead(AnchorFreeHead):
             sampler_cfg = dict(type='PseudoSampler')
             self.sampler = build_sampler(sampler_cfg, context=self)
         self.num_query = num_query
+        # The temporal manager splits the query tensor; a mismatch is a silent
+        # shape error at runtime.  Fail during construction instead.
+        _tcfg = transformer.get('temporal') if transformer else None
+        if _tcfg is not None:
+            _ncur = int(_tcfg.get('num_current', 0))
+            _ntmp = int(_tcfg.get('num_temporal', 0))
+            if _ncur + _ntmp != int(num_query):
+                raise ValueError(
+                    'temporal num_current+num_temporal (%d+%d) must equal '
+                    'num_query (%d)' % (_ncur, _ntmp, num_query))
         self.num_classes = num_classes
         self.in_channels = in_channels
         self.train_cfg = train_cfg
@@ -302,7 +312,7 @@ class LaneSegHead(AnchorFreeHead):
         return outputs_mask.view(b, q, self.bev_h, self.bev_w)
 
     @auto_fp16(apply_to=('mlvl_feats'))
-    def forward(self, mlvl_feats, bev_feats, img_metas):
+    def forward(self, mlvl_feats, bev_feats, img_metas, **kwargs):
         """Forward function.
         Args:
             mlvl_feats (tuple[Tensor]): Features from the upstream
@@ -331,7 +341,8 @@ class LaneSegHead(AnchorFreeHead):
             bev_w=self.bev_w,
             reg_branches=(self.reg_branches, self.reg_branches_offset) if self.with_box_refine else None,  # noqa:E501
             cls_branches=None,
-            img_metas=img_metas
+            img_metas=img_metas,
+            **kwargs
         )
         
         hs, init_reference, inter_references = outputs
@@ -387,7 +398,8 @@ class LaneSegHead(AnchorFreeHead):
                     'all_mask_preds': outputs_mask if self.pred_mask else None,
                     'all_lanes_left_type': output_left_type,
                     'all_lanes_right_type': output_right_type,
-                    'history_states': last_hs if self.deploy_flat else hs
+                    'history_states': last_hs if self.deploy_flat else hs,
+                    'history_refs': last_ref
                 }
             else:
                 outputs_classes = torch.stack([outputs_class])
@@ -401,7 +413,8 @@ class LaneSegHead(AnchorFreeHead):
                     'all_mask_preds': torch.stack([outputs_mask]) if self.pred_mask else None,
                     'all_lanes_left_type': output_left_types,
                     'all_lanes_right_type': output_right_types,
-                    'history_states': last_hs if self.deploy_flat else hs
+                    'history_states': last_hs if self.deploy_flat else hs,
+                    'history_refs': last_ref
                 }
 
             return outs
@@ -457,7 +470,8 @@ class LaneSegHead(AnchorFreeHead):
             'all_mask_preds': outputs_masks,
             'all_lanes_left_type': output_left_types,
             'all_lanes_right_type': output_right_types,
-            'history_states': hs
+            'history_states': hs,
+            'history_refs': inter_references
         }
 
         return outs

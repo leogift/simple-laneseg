@@ -314,6 +314,12 @@ class BilinearContinuousGatedRelationshipHead(BaseModule):
     def forward_train(self, o1_feats, o1_assign_results, o2_feats,
                       o2_assign_results, gt_adj, lane_pts=None):
         rel_pred = self.forward(o1_feats, o2_feats, lane_pts, lane_pts)
+        # Keep the hard geometric gate in the training path too.  Inference
+        # multiplies sigmoid(logit) by the gate; adding log(gate) to the logit
+        # gives the same probability without changing the loss interface.
+        if lane_pts is not None:
+            gate = self.gate_matrix(lane_pts, lane_pts).unsqueeze(-1)
+            rel_pred = rel_pred + torch.log(gate.clamp_min(1e-4))
         return self.loss(rel_pred, gt_adj, o1_assign_results, o2_assign_results)
 
     # ------------------------------------------------------------------- loss

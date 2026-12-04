@@ -124,6 +124,11 @@ model = dict(
             embed_dims=_dim_,
             points_num=method_para['n_points'],
             pts_dim=pts_dim,
+            # 25 current + 15 temporal; first frame passes temporal_valid=0.
+            temporal=dict(
+                num_current=25,
+                num_temporal=15,
+                pc_range=point_cloud_range),
             decoder=dict(
                 type='NPULaneDecoder',
                 num_layers=3,
@@ -209,7 +214,7 @@ train_pipeline = [
     dict(type='CustomCollect3D', keys=[
         'img', 'gt_lanes_3d', 'gt_lane_labels_3d', 'gt_lane_adj',
         'gt_instance_masks', 'gt_lane_left_type', 'gt_lane_right_type',
-        'bev_grid'])]
+        'bev_grid', 'ego_motion_mat', 'ego_motion_mats'])]
 
 # 测试不做光度/GridMask 增强，其余几何管线与训练一致。
 test_pipeline = [
@@ -222,13 +227,14 @@ test_pipeline = [
          bev_h=bev_h_, bev_w=bev_w_, num_z=_num_z_, stride=8,
          cam_names=cam_names),
     dict(type='CustomFormatBundle3DLane', class_names=class_names),
-    dict(type='CustomCollect3D', keys=['img', 'bev_grid'])]
+    dict(type='CustomCollect3D', keys=['img', 'bev_grid', 'ego_motion_mat', 'ego_motion_mats'])]
 
 data = dict(
     samples_per_gpu=1,
     workers_per_gpu=8,
     train=dict(type=dataset_type, data_root=data_root,
                ann_file=data_root + 'data_dict_subset_A_train_lanesegnet.pkl',
+               queue_length=3,
                pipeline=train_pipeline, classes=class_names,
                modality=input_modality, split='train',
                filter_map_change=True, points_num=method_para['n_points'],

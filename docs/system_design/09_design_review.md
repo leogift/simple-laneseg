@@ -1,6 +1,6 @@
 # 09 · 设计评审（6 维度 + 总评）
 
-> **2026-11-29 状态增量**：P0-1 拓扑方向已通过 `complement_target` 默认 False 修正（待真实数据 A/B 最终确认）；P0 resize 投影、R1/R3/D1/C2 已修；当前模型为 RegNet_X_800MF + stride-8 PAFPN + 256×704，16.09M/486 节点。零精度、板端 profiling、GridSample 纹理单元三项仍未完成。
+> **2026-11-29 状态增量**：P0-1 拓扑方向已通过 `complement_target` 默认 False 修正（待真实数据 A/B 最终确认）；P0 resize 投影、R1/R3/D1/C2 已修；当前模型为 RegNet_X_800MF + stride-8 PAFPN + 256×704，16.11M/546 节点。零精度、板端 profiling、GridSample 纹理单元三项仍未完成。
 
 评审对象：本目录 01–08 的 LaneSegNet NPU 系统设计。评审者身份：模型工程方向资深技术 Leader / 系统设计师。结论只依据方案中的具体设计，不补方案没有的东西。
 

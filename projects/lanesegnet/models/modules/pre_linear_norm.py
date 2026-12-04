@@ -53,7 +53,7 @@ class PreLinearNorm(nn.Module):
     neighbouring Linear.
     """
 
-    def __init__(self, num_features, eps=1e-5, momentum=0.01):
+    def __init__(self, num_features, eps=1e-4, momentum=0.01):
         super().__init__()
         if int(num_features) <= 0:
             raise ValueError('num_features must be positive')
@@ -248,7 +248,7 @@ class LinearAttention(nn.Module):
         # +1e-5 防止全零输入除零；最后升回原通道。
         # Div is on the target native list; Reciprocal is not board-confirmed,
         # so keep the denominator division instead of reciprocal*Mul.
-        out = torch.matmul(q, kv) / (denom + 1e-5)
+        out = torch.matmul(q, kv) / (denom + 1e-4)
         return self.out_proj(out)
 
 

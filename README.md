@@ -55,16 +55,25 @@ paths have been removed. The remaining hardware-facing modules are:
   `(7,128,128,2)` where `128 = num_z * bev_h`; one 2D `GridSample` covers all
   cameras and height layers, then height layers are folded back into channels
   to produce `(1,128,64,128)`. Multi-camera overlap is fused with
-  **elementwise MAX** by default (`fusion_mode` also supports `sum`):
-  `trans_net` ends in ReLU, so zero padding is the MAX identity. For deployment
-  export the per-sample LUT is **one extra model input** (`bev_grid`).
-  Training/validation builds a per-sample `bev_grid` in the loader
-  (`BuildBEVGrid`) from that sample's post-crop/letterbox calibration; there is
-  no global static grid path in the model. No gather/baked/int16 alternative
-  remains in this module.
-- `NPULaneSegTransformer` / `NPULaneDecoder` — 40 queries, **3 decoder layers**;
-  cross attention is a deterministic read at 12 physical keypoints,
-  self attention is **rank-32** linear attention (no 40×40 score matrix).
+  **elementwise MAX** by default (`fusion_mode` also supports `sum` and
+  `masked_mean`; masked mean uses `<1.0` validity, a masked numerator and
+  `EPS=1e-4`). For deployment export the per-sample LUT is **one extra model
+  input** (`bev_grid`). Training/validation builds a per-sample `bev_grid` in
+  the loader (`BuildBEVGrid`) from that sample's post-crop/letterbox
+  calibration; there is no global static grid path in the model. No
+  gather/baked/int16 alternative remains in this module.
+- `NPULaneSegTransformer` / `NPULaneDecoder` — 40 queries split as **25 current
+  + 15 temporal** when the temporal manager is enabled, **3 decoder layers**;
+  cross attention is a deterministic read at 12 physical keypoints, self
+  attention is **rank-32** linear attention (no 40×40 score matrix). The 4×4
+  ego-motion warp and cold/hot state use multiplicative valid masks, not a
+  Python `if` in the exported graph. `forward_train` now runs the queue frame
+  by frame (`queue_length=3`) and returns the decoder `history_states` /
+  `history_refs` into the temporal manager for the next frame. The dataset
+  keeps per-frame GT in `gt_queue`; `forward_train` applies the lane and
+  topology losses to every queue frame (averaged), so the temporal state gets
+  direct supervision instead of only a final-frame gradient. A temporal-slot
+  assignment-consistency penalty is added when both frames assign the slot.
 - `PreLinearNorm` / `PreLinearNormDecoderLayer` — per-channel statistics during
   training with a static affine at inference, foldable into the neighbouring
   `Linear`; `deploy_fuse()` leaves no runtime normalisation node.
@@ -81,11 +90,15 @@ paths have been removed. The remaining hardware-facing modules are:
   then applies safe `onnxoptimizer` fusions (Conv+BN, consecutive
   transpose/squeeze/slice/concat, nop expand/reshape/cast).
 
-Measured on the current tree (2026-12-03): **16.09 M parameters**; end-to-end
-ONNX **486 nodes** (256×704, QC8775), 4 `GridSample`, `Div=3`, `Sqrt=0`,
-`Shape=0`, `rank>4=0`, conformance 5/5 PASS, ORT max|diff| ≤ 1.42e-3 m.
-BEV input/output: `bev_grid (7,128,128,2)`, `mask_prob (1,40,64,128)`.
-Module-level graphs: decoder layer 54 nodes, PAFPN 12, topology head 38.
+Measured on the current tree (2026-12-03): **16.11 M parameters**; stateless
+end-to-end ONNX **546 nodes** (256×704, QC8775), 4 `GridSample`, `Div=3`,
+`Sqrt=0`, `Shape=0`, `rank>4=0`, conformance 5/5 PASS, ORT max|diff| ≤
+1.42e-3 m. BEV input/output: `bev_grid (7,128,128,2)`,
+`mask_prob (1,40,64,128)`. The 64×128 / `num_z=2` / FP32 grid is about
+**0.875 MiB (≈0.9 MB)** when shipped as an external tensor. The optional
+stateful export adds `prev_temp_queries`, `prev_temp_refs`, `ego_motion_mat`
+and `temporal_valid` inputs, and returns `next_temp_queries` /
+`next_temp_refs`; it is a separate graph, not the stateless deployment default.
 No accuracy number exists yet (no real training run).
 
 End-to-end export with random weights/input (dense predictions, all heads):
@@ -94,6 +107,12 @@ End-to-end export with random weights/input (dense predictions, all heads):
 python tools/export_end2end_onnx.py projects/configs/lanesegnet_regx800m_olv2_subset_A.py \
     --grid work_dirs/bev_grid_hw_256x704_s8_nz2_64x128.npz \
     --img-h 256 --img-w 704 --bev-h 64 --bev-w 128 --deploy-fuse
+
+# Optional stateful 25 current + 15 temporal graph (cold start: valid=0)
+python tools/export_temporal_streaming_onnx.py \
+    projects/configs/lanesegnet_regx800m_olv2_subset_A.py \
+    --grid work_dirs/bev_grid_hw_256x704_s8_nz2_64x128.npz \
+    --out work_dirs/full_onnx/simplelaneseg_temporal_streaming.onnx
 ```
 
 The default target is QC8775; `--target j6b` and `--target m57` select the other targets.
@@ -124,6 +143,8 @@ python tools/smoke_train_dataset.py --tiny --steps 1
 python tools/verify_topology.py        # works without mmcv
 python tools/verify_prelinear.py       # works without mmcv
 python tools/verify_bev_fusion.py
+python tools/test_temporal_query_pipeline.py
+python tools/verify_npu_ops.py work_dirs/full_onnx/lanesegnet_r18_random_end2end.onnx
 python tools/verify_dead_nodes.py work_dirs/full_onnx/lanesegnet_r18_random_end2end.onnx
 ```
 
@@ -138,6 +159,8 @@ Where to start reading:
 - [`docs/edge_npu/HW_FRIENDLY.md`](docs/edge_npu/HW_FRIENDLY.md) and
   [`docs/edge_npu/SIMPLE_BEV.md`](docs/edge_npu/SIMPLE_BEV.md) — NPU-facing module
   notes and current BEV/LUT behavior.
+- [`docs/report/lanesegnet_ml_systems_review_2026-12.md`](docs/report/lanesegnet_ml_systems_review_2026-12.md)
+  — code-backed ML-systems review, temporal gaps and prioritized fixes.
 - [`CHANGES.md`](CHANGES.md) — change history (historical record, not current state).
 
 ## Table of Contents
@@ -247,6 +270,16 @@ The training/test loader builds `bev_grid` for each sample from the current
 post-crop/letterbox `lidar2img`, `pad_shape`, BEV resolution and any
 `bev_grid_affine` set by geometric augmentation. The model has no global
 `grid_path`; export callers supply the grid explicitly.
+
+The training pipeline collects both `ego_motion_mat` and the per-frame
+`ego_motion_mats`: `get_data_info` emits an identity fallback, and `union2one`
+replaces them with the queue's relative 4x4 poses derived from `can_bus`
+(`p_curr = R(-yaw) @ (p_prev - t)`). `CustomCollect3D` stacks the per-frame
+`bev_grid` and `ego_motion_mats`; `union2one` also carries each frame's GT in
+`gt_queue`. `forward_train` walks the queue, carries `history_states/history_refs`
+into the temporal manager, and applies per-frame lane/topology losses averaged
+over the queue. Cold start is `temporal_valid=0`; hot frames use the previous
+output state.
 
 
 

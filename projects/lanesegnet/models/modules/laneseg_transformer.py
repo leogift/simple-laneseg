@@ -34,6 +34,8 @@ from mmcv.runner import auto_fp16
 from mmcv.runner.base_module import BaseModule
 from mmdet.models.utils.builder import TRANSFORMER
 
+from .temporal_query_manager import TemporalQueryManager
+
 
 @TRANSFORMER.register_module()
 class NPULaneSegTransformer(BaseModule):
@@ -43,8 +45,16 @@ class NPULaneSegTransformer(BaseModule):
                  embed_dims=256,
                  points_num=1,
                  pts_dim=3,
+                 temporal=None,
                  **kwargs):
         super(NPULaneSegTransformer, self).__init__(**kwargs)
+        self.temporal_manager = None
+        if temporal is not None:
+            self.temporal_manager = TemporalQueryManager(
+                embed_dims=embed_dims,
+                points_num=points_num,
+                pts_dim=pts_dim,
+                **temporal)
         # decoder 由 config 的 NPULaneDecoder 构建。
         self.decoder = build_transformer_layer_sequence(decoder)
         self.embed_dims = embed_dims
@@ -106,6 +116,18 @@ class NPULaneSegTransformer(BaseModule):
         # broadcast [B,Q,1,D] + [1,1,P,1] -> [B,Q,P,D]; no expand(-1)
         reference_points = (reference_points.unsqueeze(2)
                             + self.pts_expand_zeros.to(reference_points.dtype))
+
+        # Optional 25-current + 15-temporal state merge. The manager uses a
+        # multiplicative valid mask, so the same graph works for cold start and
+        # hot tracking. Without a state tensor the temporal branch falls back
+        # to the static query prior.
+        if self.temporal_manager is not None:
+            query, query_pos, reference_points, _ = self.temporal_manager(
+                query, query_pos, reference_points,
+                prev_temp_queries=kwargs.get('prev_temp_queries'),
+                prev_temp_refs=kwargs.get('prev_temp_refs'),
+                ego_motion_mat=kwargs.get('ego_motion_mat'),
+                temporal_valid=kwargs.get('temporal_valid'))
 
         init_reference_out = reference_points
 

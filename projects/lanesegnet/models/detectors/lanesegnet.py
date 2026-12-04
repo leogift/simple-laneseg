@@ -114,6 +114,12 @@ class LaneSegNet(MVXTwoStageDetector):
                       gt_lane_right_type=None,
                       gt_instance_masks=None,
                       bev_grid=None,
+                      ego_motion_mat=None,
+                      ego_motion_mats=None,
+                      gt_queue=None,
+                      prev_temp_queries=None,
+                      prev_temp_refs=None,
+                      temporal_valid=None,
                       **kwargs):
         """Training step.
 
@@ -121,37 +127,211 @@ class LaneSegNet(MVXTwoStageDetector):
         ``queue_length=1`` the queue axis is degenerate; it is kept so a future
         multi-frame dataset does not change this signature.
         """
+        if img.dim() == 5:
+            img = img.unsqueeze(1)                  # (B,1,N,C,H,W)
         len_queue = img.size(1)
-        img = img[:, -1, ...]                       # 只取当前帧
-        img_metas = [each[len_queue - 1] for each in img_metas]
+        B = img.size(0)
 
-        img_feats = self.extract_feat(img=img, img_metas=img_metas)
-        bev_feats = self.bev_constructor(
-            img_feats, img_metas, None, bev_grid=bev_grid)
+        def _frame_grid(t):
+            if bev_grid is None:
+                return None
+            if bev_grid.dim() == 6:                 # (B,Q,N,P,W,2)
+                return bev_grid[:, t]
+            if bev_grid.dim() == 5:                 # (Q,N,P,W,2) for B=1
+                if bev_grid.shape[0] == B and B != 1:
+                    return bev_grid[:, t] if bev_grid.shape[1] == len_queue else bev_grid[t]
+                return bev_grid[t]
+            return bev_grid                         # (N,P,W,2), queue=1
 
-        outs = self.pts_bbox_head(img_feats, bev_feats, img_metas)
-        lane_losses, lane_assign_result = self.pts_bbox_head.loss(
-            outs, gt_lanes_3d, gt_lane_labels_3d, gt_instance_masks,
-            gt_lane_left_type, gt_lane_right_type, img_metas=img_metas)
-        losses = {'lane_head.' + k: v for k, v in lane_losses.items()}
+        def _frame_ego(t):
+            if ego_motion_mats is None:
+                return ego_motion_mat if t == len_queue - 1 else None
+            if ego_motion_mats.dim() == 4:          # (B,Q,4,4)
+                return ego_motion_mats[:, t]
+            if ego_motion_mats.dim() == 3:          # (Q,4,4)
+                return ego_motion_mats[t]
+            return ego_motion_mats
 
-        if self.lclc_head is not None:
-            # 拓扑头需要预测端点；accepts_lane_pts 是能力标记，
-            # 这样检测器不需要按具体头类型分支。
-            lclc_kwargs = {}
-            if getattr(self.lclc_head, 'accepts_lane_pts', False):
-                lclc_kwargs['lane_pts'] = self.lclc_head.endpoints_from_preds(
-                    outs['all_lanes_preds'])
-            lclc_losses = self.lclc_head.forward_train(
-                outs['history_states'], lane_assign_result,
-                outs['history_states'], lane_assign_result,
-                gt_lane_adj, **lclc_kwargs)
-            losses.update({'lclc_head.' + k: v
-                           for k, v in lclc_losses.items()})
+        def _frame_gt(t):
+            if gt_queue is None:
+                return None
+            # collate(cpu_only=True) can produce [sample][queue] or [queue].
+            if (len(gt_queue) == B and
+                    all(isinstance(x, (list, tuple)) for x in gt_queue)):
+                frames = [gt_queue[b][t] for b in range(B)]
+                keys = frames[0].keys()
+                return {k: torch.stack([f[k] for f in frames], 0)
+                        for k in keys}
+            if B == 1:
+                return gt_queue[t]
+            raise ValueError('gt_queue must be per-sample for B>1')
+
+        state_q, state_ref = prev_temp_queries, prev_temp_refs
+        outs = None
+        last_meta = None
+        # A DataContainer(cpu_only=True) batch arrives as a nested list.
+        if isinstance(gt_queue, list) and len(gt_queue) == 1 and \
+                isinstance(gt_queue[0], list):
+            gt_queue = gt_queue[0]
+        head = self.pts_bbox_head
+        mgr = getattr(head.transformer, 'temporal_manager', None)
+        s_idx = mgr.num_current if mgr is not None else 25
+        e_idx = s_idx + (mgr.num_temporal if mgr is not None else 15)
+        frame_losses = {}
+        lclc_frame_losses = {}
+        prev_assign = None
+        n_loss_frames = len(gt_queue) if gt_queue is not None else len_queue
+
+        def _add_loss(dst, src, scale):
+            for k, v in src.items():
+                if torch.is_tensor(v):
+                    dst[k] = dst.get(k, 0.0) + v * scale
+
+        def _assign_map(assign, num_query):
+            # get_targets returns a dict of per-image positive indices/GT ids.
+            m = torch.full((num_query,), -1.0, device=img.device)
+            if assign is None:
+                return m
+            pos = assign.get('pos_inds') if isinstance(assign, dict) else None
+            gt = assign.get('pos_assigned_gt_inds') if isinstance(assign, dict) else None
+            if not pos:
+                return m
+            # Training batch is B=1 for the temporal queue; use the first image.
+            pi = pos[0] if isinstance(pos, (list, tuple)) else pos
+            gi = gt[0] if isinstance(gt, (list, tuple)) else gt
+            if pi.numel() > 0:
+                m[pi.long()] = gi.float()
+            return m
+
+        for t in range(len_queue):
+            img_t = img[:, t, ...]
+            meta_t = [each[t] for each in img_metas] if len_queue > 1 else img_metas
+            img_feats = self.extract_feat(img=img_t, img_metas=meta_t)
+            bev_feats = self.bev_constructor(
+                img_feats, meta_t, None, bev_grid=_frame_grid(t))
+            valid_t = img_t.new_zeros(B, 1) if t == 0 else img_t.new_ones(B, 1)
+            outs = head(
+                img_feats, bev_feats, meta_t,
+                prev_temp_queries=state_q,
+                prev_temp_refs=state_ref,
+                ego_motion_mat=_frame_ego(t),
+                temporal_valid=valid_t)
+            last_meta = meta_t
+
+            if gt_queue is not None and t < len(gt_queue):
+                frame_gt = _frame_gt(t)
+                if isinstance(frame_gt, list) and len(frame_gt) == 1:
+                    frame_gt = frame_gt[0]
+                if frame_gt is None:
+                    continue
+                # Per-frame GT from a single sample still needs the batch axis.
+                if B == 1 and isinstance(frame_gt, dict):
+                    frame_gt = {
+                        k: (v.unsqueeze(0) if torch.is_tensor(v) else v)
+                        for k, v in frame_gt.items()}
+                # gt_queue is cpu_only on purpose; move each frame's tensors to
+                # the image device before the head loss.
+                frame_gt = {
+                    k: (v.to(img.device) if torch.is_tensor(v) else v)
+                    for k, v in frame_gt.items()}
+                lane_losses, assign = head.loss(
+                    outs,
+                    frame_gt.get('gt_lanes_3d'),
+                    frame_gt.get('gt_lane_labels_3d'),
+                    frame_gt.get('gt_instance_masks'),
+                    frame_gt.get('gt_lane_left_type'),
+                    frame_gt.get('gt_lane_right_type'),
+                    img_metas=meta_t)
+                _add_loss(frame_losses, lane_losses, 1.0 / max(n_loss_frames, 1))
+                if self.lclc_head is not None:
+                    lclc_kwargs = {}
+                    if getattr(self.lclc_head, 'accepts_lane_pts', False):
+                        lclc_kwargs['lane_pts'] = self.lclc_head.endpoints_from_preds(
+                            outs['all_lanes_preds'])
+                    lclc_losses = self.lclc_head.forward_train(
+                        outs['history_states'], assign,
+                        outs['history_states'], assign,
+                        frame_gt.get('gt_lane_adj'), **lclc_kwargs)
+                    _add_loss(lclc_frame_losses, lclc_losses,
+                              1.0 / max(n_loss_frames, 1))
+                # Independent temporal-slot matching: each temporal slot is
+                # assigned to its nearest GT lane by L1 geometry, independent
+                # of the global Hungarian assignment used by the main loss.
+                gt_lanes = frame_gt.get('gt_lanes_3d')
+                pred_lanes = outs.get('all_lanes_preds')
+                if gt_lanes is not None and pred_lanes is not None:
+                    if pred_lanes.dim() == 4:
+                        pred_lanes = pred_lanes[-1]
+                    if gt_lanes.dim() == 3:
+                        pred_slots = pred_lanes[:, s_idx:e_idx]
+                        gt_slots = gt_lanes
+                    else:
+                        pred_slots = pred_lanes[:, s_idx:e_idx]
+                        gt_slots = gt_lanes
+                    match_terms = []
+                    for bb in range(pred_slots.shape[0]):
+                        p = pred_slots[bb]
+                        g = gt_slots[bb]
+                        if g.numel() == 0:
+                            continue
+                        dist = (p[:, None, :] - g[None, :, :]).abs().mean(-1)
+                        match_terms.append(dist.min(dim=1).values.mean())
+                    if match_terms:
+                        frame_losses['loss_temporal_match'] = \
+                            frame_losses.get('loss_temporal_match', 0.0) + \
+                            torch.stack(match_terms).mean() * 0.01
+
+                # Auxiliary identity consistency for temporal slots. It does
+                # not replace the assigner, but penalises a slot switching GT
+                # between consecutive frames.
+                if prev_assign is not None and B == 1:
+                    qnum = outs['history_states'].shape[-2]
+                    a_prev = _assign_map(prev_assign, qnum)
+                    a_cur = _assign_map(assign, qnum)
+                    both = (a_prev[s_idx:e_idx] >= 0) & (a_cur[s_idx:e_idx] >= 0)
+                    if both.any():
+                        diff = (a_cur[s_idx:e_idx][both] -
+                                a_prev[s_idx:e_idx][both])
+                        track = (diff * diff).mean() * 1e-3
+                        frame_losses['loss_temporal_track'] = \
+                            frame_losses.get('loss_temporal_track', 0.0) + track
+                prev_assign = assign
+
+            if t + 1 < len_queue:
+                hs = outs['history_states']
+                refs = outs['history_refs']
+                if hs.dim() == 4:                   # (L,B,Q,C)
+                    hs = hs[-1]
+                if refs.dim() == 5:                 # (L,B,Q,P,D)
+                    refs = refs[-1]
+                state_q = hs[:, s_idx:e_idx]
+                state_ref = refs[:, s_idx:e_idx]
+
+        if gt_queue is None:
+            lane_losses, assign = head.loss(
+                outs, gt_lanes_3d, gt_lane_labels_3d, gt_instance_masks,
+                gt_lane_left_type, gt_lane_right_type, img_metas=last_meta)
+            _add_loss(frame_losses, lane_losses, 1.0)
+            if self.lclc_head is not None:
+                lclc_kwargs = {}
+                if getattr(self.lclc_head, 'accepts_lane_pts', False):
+                    lclc_kwargs['lane_pts'] = self.lclc_head.endpoints_from_preds(
+                        outs['all_lanes_preds'])
+                lclc_losses = self.lclc_head.forward_train(
+                    outs['history_states'], assign,
+                    outs['history_states'], assign,
+                    gt_lane_adj, **lclc_kwargs)
+                _add_loss(lclc_frame_losses, lclc_losses, 1.0)
+
+        losses = {'lane_head.' + k: v for k, v in frame_losses.items()}
+        losses.update({'lclc_head.' + k: v
+                       for k, v in lclc_frame_losses.items()})
         return losses
 
     @torch.no_grad()
-    def forward_test(self, img_metas, img=None, bev_grid=None, **kwargs):
+    def forward_test(self, img_metas, img=None, bev_grid=None,
+                     prev_temp_queries=None, prev_temp_refs=None,
+                     ego_motion_mat=None, temporal_valid=None, **kwargs):
         """Inference step; returns a list of per-sample result dicts."""
         if not isinstance(img_metas, list):
             raise TypeError('img_metas must be a list, got %s'
@@ -162,7 +342,11 @@ class LaneSegNet(MVXTwoStageDetector):
         lane_results, lsls_results = self.simple_test_pts(
             self.extract_feat(img=img, img_metas=img_metas),
             img_metas, rescale=kwargs.get('rescale', False),
-            bev_grid=bev_grid)
+            bev_grid=bev_grid,
+            prev_temp_queries=prev_temp_queries,
+            prev_temp_refs=prev_temp_refs,
+            ego_motion_mat=ego_motion_mat,
+            temporal_valid=temporal_valid)
 
         results_list = []
         for lane, lsls in zip(lane_results, lsls_results):
@@ -173,12 +357,18 @@ class LaneSegNet(MVXTwoStageDetector):
                 lste_results=None))
         return results_list
 
-    def simple_test_pts(self, x, img_metas, rescale=False,
-                        bev_grid=None):
+    def simple_test_pts(self, x, img_metas, rescale=False, bev_grid=None,
+                        prev_temp_queries=None, prev_temp_refs=None,
+                        ego_motion_mat=None, temporal_valid=None):
         """Run BEV construction and both heads for one batch."""
         bev_feats = self.bev_constructor(
             x, img_metas, None, bev_grid=bev_grid)
-        outs = self.pts_bbox_head(x, bev_feats, img_metas)
+        outs = self.pts_bbox_head(
+            x, bev_feats, img_metas,
+            prev_temp_queries=prev_temp_queries,
+            prev_temp_refs=prev_temp_refs,
+            ego_motion_mat=ego_motion_mat,
+            temporal_valid=temporal_valid)
 
         lane_results = self.pts_bbox_head.get_lanes(
             outs, img_metas, rescale=rescale)

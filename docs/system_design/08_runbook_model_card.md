@@ -15,7 +15,7 @@
 ## 3. 模型卡
 
 - **用途**：多相机地图学习，输出车道段（几何+拓扑）6 个密集预测张量；host 侧后处理出最终车道线。
-- **模型形态**：RegNet_X_800MF + SingleScalePAFPN(stride-8) + SimpleBEV + 3 层 40-query 解码器 + LaneSegHead + GatedRelationshipHead，**16.09M 参数**，端到端 ONNX **486 节点**。
+- **模型形态**：RegNet_X_800MF + SingleScalePAFPN(stride-8) + SimpleBEV + 3 层 40-query 解码器 + LaneSegHead + GatedRelationshipHead，**16.11M 参数**，端到端 ONNX **546 节点**。
 - **训练数据概要**：OpenLane-V2 subset_A（v2.1.0），7 相机，`*_lanesegnet.pkl` 协议。
 - **已知局限**：无真实训练精度数字；无板端延迟/带宽；拓扑损失方向未判定；旧权重不可迁移；几何反投影无深度（高架/悬空物体会沿射线抹开）；时序输入被忽略。
 - **适用场景**：车道段几何+拓扑的板端密集预测原型。

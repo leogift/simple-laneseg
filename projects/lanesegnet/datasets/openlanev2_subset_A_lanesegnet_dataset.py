@@ -143,6 +143,10 @@ class OpenLaneV2_subset_A_LaneSegNet_Dataset(Custom3DDataset):
         can_bus[-1] = patch_angle
         input_dict['can_bus'] = can_bus
         input_dict['lidar2global_rotation'] = np.array(info['pose']['rotation'])
+        # Single-frame/test fallback; prepare_train_data overwrites this with
+        # the relative pose of the final queue frame.
+        input_dict['ego_motion_mat'] = np.eye(4, dtype=np.float32)
+        input_dict['ego_motion_mats'] = np.eye(4, dtype=np.float32)[None]
 
         return input_dict
 
@@ -235,7 +239,9 @@ class OpenLaneV2_subset_A_LaneSegNet_Dataset(Custom3DDataset):
 
         # temporal aug
         prev_indexs_list = list(range(index-self.queue_length, index))
-        random.shuffle(prev_indexs_list)
+        # Seed the queue sampling per sample; worker-level RNG can otherwise
+        # change the temporal sequence between runs.
+        random.Random(index).shuffle(prev_indexs_list)
         prev_indexs_list = sorted(prev_indexs_list[1:], reverse=True)
 
 
@@ -270,12 +276,39 @@ class OpenLaneV2_subset_A_LaneSegNet_Dataset(Custom3DDataset):
             data_queue.insert(0, copy.deepcopy(example))
         return self.union2one(data_queue)
 
+    @staticmethod
+    def _relative_ego_motion(can_bus):
+        """Build T_prev->curr from the relative can_bus of the final frame.
+
+        ``can_bus[:3]`` is the current ego translation in the previous frame;
+        ``can_bus[-1]`` is the relative yaw in degrees.  The returned 4x4 matrix
+        maps previous metric coordinates into the current ego frame:
+        ``p_curr = R(-yaw) @ (p_prev - t)``.
+        """
+        dx, dy = float(can_bus[0]), float(can_bus[1])
+        # can_bus[-1] is a degree yaw; wrap the relative angle to avoid a
+        # sign flip when the vehicle crosses the +/-180 degree seam.
+        yaw_deg = (float(can_bus[-1]) + 180.0) % 360.0 - 180.0
+        yaw = np.deg2rad(yaw_deg)
+        c, s = np.cos(yaw), np.sin(yaw)
+        # R(-yaw)
+        r00, r01 = c, s
+        r10, r11 = -s, c
+        mat = np.eye(4, dtype=np.float32)
+        mat[0, 0], mat[0, 1] = r00, r01
+        mat[1, 0], mat[1, 1] = r10, r11
+        mat[0, 2] = -(r00 * dx + r01 * dy)
+        mat[1, 2] = -(r10 * dx + r11 * dy)
+        return mat
+
     def union2one(self, queue):
         """
         convert sample queue into one single sample.
         """
         imgs_list = [each['img'].data for each in queue]
+        grids_list = [each['bev_grid'].data for each in queue]
         metas_map = {}
+        ego_mats = []
         prev_pos = None
         prev_angle = None
         for i, each in enumerate(queue):
@@ -294,10 +327,31 @@ class OpenLaneV2_subset_A_LaneSegNet_Dataset(Custom3DDataset):
                 metas_map[i]['can_bus'][-1] -= prev_angle
                 prev_pos = copy.deepcopy(tmp_pos)
                 prev_angle = copy.deepcopy(tmp_angle)
+            # can_bus is now relative to the previous queue frame (identity
+            # for the first frame); build one 4x4 matrix per frame.
+            ego_mats.append(self._relative_ego_motion(
+                metas_map[i]['can_bus']))
 
         queue[-1]['img'] = DC(torch.stack(imgs_list),
                               cpu_only=False, stack=True)
         queue[-1]['img_metas'] = DC(metas_map, cpu_only=True)
+        queue[-1]['bev_grid'] = torch.stack(grids_list)
+        queue[-1]['ego_motion_mats'] = torch.from_numpy(
+            np.stack(ego_mats))
+        queue[-1]['ego_motion_mat'] = queue[-1]['ego_motion_mats'][-1]
+        # Keep per-frame GT for the temporal training loss.  The ordinary gt_*
+        # fields remain the final-frame compatibility contract.
+        gt_keys = ('gt_lanes_3d', 'gt_lane_labels_3d', 'gt_lane_adj',
+                   'gt_instance_masks', 'gt_lane_left_type',
+                   'gt_lane_right_type')
+        gt_queue = []
+        for each in queue:
+            frame_gt = {}
+            for key in gt_keys:
+                value = each.get(key)
+                frame_gt[key] = value.data if hasattr(value, 'data') else value
+            gt_queue.append(frame_gt)
+        queue[-1]['gt_queue'] = DC(gt_queue, cpu_only=True)
         queue = queue[-1]
         return queue
 

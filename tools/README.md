@@ -64,7 +64,7 @@ python tools/export_end2end_onnx.py projects/configs/lanesegnet_regx800m_olv2_su
     --grid work_dirs/bev_grid_hw_256x704_s8_nz2_64x128.npz --img-h 256 --img-w 704 --deploy-fuse
 ```
 
-当前实测（256×704，QC8775）：解码层 54 节点、PAFPN 12、拓扑头 38；整图 486 节点、
+当前实测（256×704，QC8775）：解码层 54 节点、PAFPN 12、拓扑头 38；整图 546 节点、
 9 个 `GridSample`、conformance 5/5 PASS。
 
 ## 四、建模/训练冒烟
@@ -113,3 +113,8 @@ python tools/smoke_train_dataset.py --tiny --steps 1
 - 新增脚本前先看这张表：能并进已有入口的，不要新开文件。
 
 - `verify_architecture_contract.py`：锁定 RegNet_X_800MF/3 层/64×128/40 query/per-sample LUT 的架构契约。
+
+- `export_temporal_streaming_onnx.py`：导出 25 current + 15 temporal 的有状态流式 ONNX（冷启动用 `temporal_valid=0`）。
+- `test_temporal_query_pipeline.py`：验证 temporal manager 的冷启动/热追踪形状与 finite。
+
+- `verify_npu_ops.py`：审计导出图中的比较/逻辑/稀疏控制算子，失败返回非 0。

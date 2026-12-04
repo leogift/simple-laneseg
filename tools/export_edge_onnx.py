@@ -85,6 +85,7 @@ def load_edge_modules(project_root=None):
         ('residual_update', mod_dir),
         ('pre_linear_norm', mod_dir),
         ('anchor_decoder', mod_dir),
+        ('temporal_query_manager', mod_dir),
         ('gated_relationship_head', head_dir),
     )
     for name, where in layout:

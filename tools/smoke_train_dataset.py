@@ -75,6 +75,11 @@ def main():
         cfg.model.bev_constructor.mid_channels = d
         cfg.model.lane_head.in_channels = d
         cfg.model.lane_head.num_query = 32
+        temporal = cfg.model.lane_head.transformer.get('temporal')
+        if temporal is not None:
+            # 20 current + 12 temporal keeps Q=32 in the tiny smoke path.
+            temporal.num_current = 20
+            temporal.num_temporal = 12
         cfg.model.lane_head.transformer.embed_dims = d
         cfg.model.lane_head.transformer.decoder.num_layers = 3
         cfg.model.lane_head.transformer.decoder.embed_dims = d

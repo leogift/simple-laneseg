@@ -75,7 +75,7 @@ class ConstantSimpleBEV(nn.Module):
                  input_size=None,
                  stride=0,
                  cam_names=None,
-                 fusion_mode='max'):
+                 fusion_mode='sum'):
         super().__init__()
         self.in_channels = int(in_channels)
         self.out_channels = int(out_channels)
@@ -90,9 +90,10 @@ class ConstantSimpleBEV(nn.Module):
         self.expected_input_size = tuple(int(v) for v in (input_size or ()))
         self.grid_stride = int(stride or 0)
         self.cam_names = [str(v) for v in (cam_names or [])]
-        if fusion_mode not in ('sum', 'max'):
-            raise ValueError('fusion_mode must be sum/max')
+        if fusion_mode not in ('sum', 'max', 'masked_mean'):
+            raise ValueError('fusion_mode must be sum/max/masked_mean')
         self.fusion_mode = fusion_mode
+        self.masked_mean_eps = 1e-4
 
         # 采样前先降通道：7 个相机 × 4-tap 插值的特征宽度从 128 降到 64。
         self.trans_net = _conv_bn_relu(self.in_channels, self.mid_channels, 1)
@@ -180,22 +181,52 @@ class ConstantSimpleBEV(nn.Module):
             raise ValueError('grid must be (N,P,W,2) or (B*N,P,W,2), got %r'
                              % (tuple(grid.shape),))
         p, w = int(grid.shape[1]), int(grid.shape[2])
+        if p != self.num_z * self.bev_h or w != self.bev_w:
+            raise ValueError(
+                'bev_grid spatial shape %r does not match num_z*bev_h x bev_w '
+                '= %r' % ((p, w), (self.num_z * self.bev_h, self.bev_w)))
         sampled = F.grid_sample(feats, grid, mode='bilinear',
                                 padding_mode='zeros', align_corners=False)
         # sampled: (B*N,C,P,W). Reduce only the camera axis, never a 5-D
         # batch/camera view, so every intermediate tensor stays rank<=4.
-        # Strictly inside [-1,1]: |u| == 1.0 is the half-pixel boundary
-        # where grid_sample already attenuates the border pixel.
-        def _reduce_cams(x):
+        valid = None
+        if self.fusion_mode == 'masked_mean':
+            # align_corners=False: the feature-centre valid interval is
+            # [-1 + 1/W, 1 - 1/W], not the whole (-1, 1).
+            feat_h = int(feats.shape[-2])
+            feat_w = int(feats.shape[-1])
+            valid = ((grid[..., 0] >= -1.0 + 1.0 / feat_w)
+                     & (grid[..., 0] <= 1.0 - 1.0 / feat_w)
+                     & (grid[..., 1] >= -1.0 + 1.0 / feat_h)
+                     & (grid[..., 1] <= 1.0 - 1.0 / feat_h))
+
+        def _reduce_cams(x, mask=None):
             if self.fusion_mode == 'max':
                 return x.max(dim=0).values.unsqueeze(0)
-            return x.sum(dim=0, keepdim=True)
+            if self.fusion_mode == 'sum':
+                # FP16-safe cap; K=7 can overflow if a camera activation is
+                # already near 1e4.  Default max mode does not take this path.
+                return torch.clamp(x.sum(dim=0, keepdim=True), max=65504.0)
+            # masked_mean: numerator and denominator use the same mask.
+            x = x * mask.unsqueeze(1)
+            denom = mask.sum(dim=0, keepdim=True) + self.masked_mean_eps
+            return x.sum(dim=0, keepdim=True) / denom
 
         if b == 1:
-            acc = _reduce_cams(sampled)
+            if self.fusion_mode == 'masked_mean':
+                mask = valid.to(sampled.dtype)
+                acc = _reduce_cams(sampled, mask)
+            else:
+                acc = _reduce_cams(sampled)
         else:
-            outs = [_reduce_cams(sampled[j * n:(j + 1) * n])
-                    for j in range(b)]
+            outs = []
+            for j in range(b):
+                sl = slice(j * n, (j + 1) * n)
+                if self.fusion_mode == 'masked_mean':
+                    mask = valid[sl].to(sampled.dtype)
+                    outs.append(_reduce_cams(sampled[sl], mask))
+                else:
+                    outs.append(_reduce_cams(sampled[sl]))
             acc = torch.cat(outs, dim=0)
 
         # GridSample 输出 (B,C,Nz*Bh,Bw)，一次 Split 按高度层切开再 concat。

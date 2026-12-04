@@ -26,7 +26,7 @@ OpenLane-V2 (v2.1.0) ── data_process.py ──► data_dict_subset_A_{train,
 
 - 官方 train/val 划分：`data_dict_subset_A_train` / `_val`，不自行重划。
 - 防泄漏点：烘焙 LUT 只来自标定，**不含任何 label**；若把 val 帧的标定/图像混进训练 LUT 烘焙，属泄漏，须用 train 侧 img_metas 烘焙训练用 LUT。
-- 时序：检测器只取最后一帧，`queue_length>1` 不报错但无时序收益——不是泄漏，是未启用。
+- 时序：训练 `queue_length=3`，`union2one` 提供逐帧 `bev_grid`、`ego_motion_mats` 和 `gt_queue`；`forward_train` 逐帧前向并回传 temporal state。val/test 仍为 queue=1，尚未做时序评测。
 
 ## 5. 版本与血缘
 

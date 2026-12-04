@@ -5,6 +5,7 @@
 #---------------------------------------------------------------------------------------#
 
 import numpy as np
+import torch
 from mmcv.parallel import DataContainer as DC
 
 from mmdet.datasets.builder import PIPELINES
@@ -53,6 +54,12 @@ class CustomFormatBundle3DLane(DefaultFormatBundle3D):
                 to_tensor(results['gt_instance_masks']))
         if 'bev_grid' in results:
             results['bev_grid'] = DC(to_tensor(results['bev_grid']))
+        if 'ego_motion_mat' in results and not isinstance(
+                results['ego_motion_mat'], torch.Tensor):
+            results['ego_motion_mat'] = to_tensor(results['ego_motion_mat'])
+        if 'ego_motion_mats' in results and not isinstance(
+                results['ego_motion_mats'], torch.Tensor):
+            results['ego_motion_mats'] = to_tensor(results['ego_motion_mats'])
         if 'gt_areas_3d' in results:
             results['gt_areas_3d'] = DC(
                 to_tensor(results['gt_areas_3d']))
