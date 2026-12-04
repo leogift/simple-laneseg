@@ -137,6 +137,9 @@ model = dict(
                 sample_idx=[0, 2, 4, 6],
                 # 线性注意力把 q/k 降到 32 维（避免 Q x Q 分数矩阵）。
                 low_rank_dim=32,
+                bev_h=bev_h_,
+                bev_w=bev_w_,
+                align_corners=False,
                 max_delta=0.2,
                 # 边界保留 1e-3 的梯度窗口，否则夹到 0/1 的点再也出不来。
                 residual_margin=1e-3,

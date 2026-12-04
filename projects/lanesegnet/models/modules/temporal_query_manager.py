@@ -125,8 +125,9 @@ class TemporalQueryManager(nn.Module):
         axis_valid = lower * upper                       # (..., P, 2)
         point_valid = axis_valid[..., 0:1] * axis_valid[..., 1:2]
         # A temporal query is valid only if every one of its reference points
-        # is in range.
-        inside = torch.amin(point_valid, dim=-2)         # (B,T,1)
+        # is in range.  ``1 - max(1-x)`` is ReduceMax, which is already used by
+        # the BEV fusion path; this avoids a separate ReduceMin lowering.
+        inside = 1.0 - torch.max(1.0 - point_valid, dim=-2).values  # (B,T,1)
         inside_ref = inside.unsqueeze(-1)
         # Pure multiply-add: invalid refs park at -2 for GridSample zeros
         # padding. No Where/Select node, and no border stacking.

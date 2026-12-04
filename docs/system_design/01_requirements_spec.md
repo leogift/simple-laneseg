@@ -23,7 +23,7 @@
 | FR1 模型能构建、前向、反向 | `check_hw_config.py --forward-test --deploy-fuse` PASS | 已验证（16.11M 参数） |
 | FR2 单步训练 loss 有限 | `smoke_train.py --steps 1` 11 loss / 174 梯度全 finite | 已验证 |
 | FR3 真实网格烘焙 | `bake_bev_grid.py --meta` 返回 0，覆盖率达标 | **未做**（现为合成网格） |
-| FR4 端到端导出 | `export_end2end_onnx.py` conformance 5/5、rank≤4、ORT 对拍 ≤ 阈值 | 已验证（546 节点，ORT ≤ 1.42e-3 m） |
+| FR4 端到端导出 | `export_end2end_onnx.py` conformance 5/5、rank≤4、ORT 对拍 ≤ 阈值 | 已验证（548 节点，ORT ≤ 1.42e-3 m） |
 | FR5 完整训练收敛 | dist_train 跑完，loss 单调下降、无 NaN | **未做** |
 | FR6 离线精度达标 | 拓扑方向判定后，TOP_lsls/mAP 掉点 ≤ 负责人设定阈值（A/B 后定） | **未做** |
 | FR7 板端推理 | J6B/M57/QC8775 上跑通，延迟/带宽有 profiling 数字 | **未做** |

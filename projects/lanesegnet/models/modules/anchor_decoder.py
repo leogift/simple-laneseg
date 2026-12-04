@@ -87,6 +87,9 @@ class NPULaneDecoder(TransformerLayerSequence):
                  low_rank_dim=32,
                  max_delta=0.2,
                  residual_margin=1e-3,
+                 bev_h=None,
+                 bev_w=None,
+                 align_corners=False,
                  **kwargs):
         self.fp16_enabled = False
         self.pc_range = list(pc_range)       # BEV 度量范围，用于 offset 归一化
@@ -96,6 +99,9 @@ class NPULaneDecoder(TransformerLayerSequence):
         self.residual_alpha = float(max_delta)               # 每层最大位移
         self.residual_margin = float(residual_margin)        # 边界保留梯度
         self.embed_dims = int(embed_dims)
+        self.bev_h = int(bev_h) if bev_h else 0
+        self.bev_w = int(bev_w) if bev_w else 0
+        self.align_corners = bool(align_corners)
         # 训练/普通 test 需要逐层堆叠；导出时只返回最后一层，避免 rank-5。
         self.deploy_flat = False
 
@@ -117,7 +123,10 @@ class NPULaneDecoder(TransformerLayerSequence):
             num_anchor=3 * len(self.sample_idx),
             low_rank=low_rank_dim,
             ffn_channels=2 * self.embed_dims,
-            dropout=0.0)
+            dropout=0.0,
+            bev_h=self.bev_h or None,
+            bev_w=self.bev_w or None,
+            align_corners=self.align_corners)
         layers = [copy.deepcopy(layer) for _ in range(int(num_layers))]
         super().__init__(transformerlayers=layers, num_layers=num_layers,
                          **kwargs)

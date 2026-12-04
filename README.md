@@ -91,7 +91,7 @@ paths have been removed. The remaining hardware-facing modules are:
   transpose/squeeze/slice/concat, nop expand/reshape/cast).
 
 Measured on the current tree (2026-12-03): **16.11 M parameters**; stateless
-end-to-end ONNX **546 nodes** (256×704, QC8775), 4 `GridSample`, `Div=3`,
+end-to-end ONNX **548 nodes** (256×704, QC8775), 4 `GridSample`, `Div=3`,
 `Sqrt=0`, `Shape=0`, `rank>4=0`, conformance 5/5 PASS, ORT max|diff| ≤
 1.42e-3 m. BEV input/output: `bev_grid (7,128,128,2)`,
 `mask_prob (1,40,64,128)`. The 64×128 / `num_z=2` / FP32 grid is about
@@ -148,7 +148,7 @@ python tools/verify_npu_ops.py work_dirs/full_onnx/lanesegnet_r18_random_end2end
 python tools/verify_dead_nodes.py work_dirs/full_onnx/lanesegnet_r18_random_end2end.onnx
 ```
 
-Environment and target notes: [`docs/edge_npu/HW_FRIENDLY.md`](docs/edge_npu/HW_FRIENDLY.md).
+Environment and target notes: [`docs/system_design/README.md`](docs/system_design/README.md).
 
 Where to start reading:
 
@@ -156,9 +156,6 @@ Where to start reading:
   architecture, contract and verification index. **Read this first.**
 - [`tools/README.md`](tools/README.md) — index of the scripts: dependencies, purpose,
   and the canonical command for each.
-- [`docs/edge_npu/HW_FRIENDLY.md`](docs/edge_npu/HW_FRIENDLY.md) and
-  [`docs/edge_npu/SIMPLE_BEV.md`](docs/edge_npu/SIMPLE_BEV.md) — NPU-facing module
-  notes and current BEV/LUT behavior.
 - [`docs/report/lanesegnet_ml_systems_review_2026-12.md`](docs/report/lanesegnet_ml_systems_review_2026-12.md)
   — code-backed ML-systems review, temporal gaps and prioritized fixes.
 - [`CHANGES.md`](CHANGES.md) — change history (historical record, not current state).
@@ -209,7 +206,7 @@ onnx/onnxruntime). `requirements.txt` is a reference list, not a blind
 `pip install -r`: `openlanev2` pins an old ortools, while the script installs
 a modern ortools plus a small `pywrapgraph` shim. For the macOS-arm64 specifics
 (mmcv 1.7.0 build patches, evaluation limitation) see
-[`docs/edge_npu/HW_FRIENDLY.md`](docs/edge_npu/HW_FRIENDLY.md).
+[`docs/system_design/README.md`](docs/system_design/README.md).
 
 ## Prepare Dataset
 

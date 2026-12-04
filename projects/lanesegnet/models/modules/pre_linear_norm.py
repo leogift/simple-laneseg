@@ -257,10 +257,27 @@ class PreLinearNormDecoderLayer(nn.Module):
     """One anchor-sampled decoder layer with pre-linear per-channel norms."""
 
     def __init__(self, embed_dims=256, num_anchor=12, low_rank=32,
-                 ffn_channels=None, dropout=0.0):
+                 ffn_channels=None, dropout=0.0, bev_h=None, bev_w=None,
+                 align_corners=False):
         super().__init__()
         self.embed_dims = int(embed_dims)
         self.num_anchor = int(num_anchor)
+        self.bev_h = int(bev_h) if bev_h else 0
+        self.bev_w = int(bev_w) if bev_w else 0
+        self.align_corners = bool(align_corners)
+        # Production config passes BEV H/W, so these constants become ONNX
+        # Initializers. Probes may omit them and use the dynamic fallback.
+        self.register_buffer('grid_scale', None, persistent=False)
+        self.register_buffer('grid_offset', None, persistent=False)
+        if not self.align_corners and self.bev_h > 0 and self.bev_w > 0:
+            self.grid_scale = torch.tensor(
+                [2.0 * (self.bev_w - 1.0) / self.bev_w,
+                 2.0 * (self.bev_h - 1.0) / self.bev_h],
+                dtype=torch.float32)
+            self.grid_offset = torch.tensor(
+                [1.0 / self.bev_w - 1.0,
+                 1.0 / self.bev_h - 1.0],
+                dtype=torch.float32)
         self.fp16_enabled = False
         self.pre_norm = True
         self.fused = False
@@ -290,13 +307,36 @@ class PreLinearNormDecoderLayer(nn.Module):
 
     def sample_anchors(self, bev_feats, anchor_loc):
         # 形状全部转 int，避免导出时引入 Shape/Gather 形状链。
-        b, c, _, _ = [int(v) for v in bev_feats.shape]
+        b, c, feat_h, feat_w = [int(v) for v in bev_feats.shape]
         q, a = [int(v) for v in anchor_loc.shape[1:3]]
-        # anchor_loc 在 [0,1]；GridSample 需要 [-1,1] 的 (x,y)。
-        grid = (anchor_loc * 2.0 - 1.0).reshape(b, q * a, 1, 2)
-        # 原生双线性；越界由 padding zeros 处理，不需要 mask 比较。
+        if self.bev_h and self.bev_w:
+            if (feat_h, feat_w) != (self.bev_h, self.bev_w):
+                raise ValueError(
+                    'bev_feats H/W %r != configured %r'
+                    % ((feat_h, feat_w), (self.bev_h, self.bev_w)))
+        # align_corners=False pixel-centre mapping.  ``anchor_loc`` is the
+        # pc_range-normalised coordinate u=(x-x_min)/span; u=0 maps to pixel
+        # 0 centre (not -0.5), u=1 maps to pixel W-1 centre.
+        if self.align_corners:
+            # Naive mapping is correct only for align_corners=True.
+            scale = anchor_loc.new_tensor([2.0, 2.0])
+            offset = anchor_loc.new_tensor([-1.0, -1.0])
+        elif self.grid_scale is not None:
+            scale = self.grid_scale.to(anchor_loc.dtype)
+            offset = self.grid_offset.to(anchor_loc.dtype)
+        else:
+            # Probe/export fallback when BEV dimensions were not supplied.
+            scale_x = 2.0 * (feat_w - 1.0) / float(feat_w)
+            scale_y = 2.0 * (feat_h - 1.0) / float(feat_h)
+            offset_x = 1.0 / float(feat_w) - 1.0
+            offset_y = 1.0 / float(feat_h) - 1.0
+            scale = anchor_loc.new_tensor([scale_x, scale_y])
+            offset = anchor_loc.new_tensor([offset_x, offset_y])
+        grid = (anchor_loc * scale + offset).reshape(b, q * a, 1, 2)
+        # Native bilinear; out-of-range is handled by zero padding.
         sampled = F.grid_sample(bev_feats, grid, mode='bilinear',
-                                padding_mode='zeros', align_corners=False)
+                                padding_mode='zeros',
+                                align_corners=self.align_corners)
         # (B,C,Q*A,1) -> (B,Q,A,C) -> (B,Q,A*C)，供一次 Linear 投影。
         sampled = sampled.reshape(b, c, q, a).permute(0, 2, 3, 1)
         return sampled.reshape(b, q, a * c)

@@ -137,3 +137,4 @@ work_dirs
 *.log
 *.html
 ._*
+tools/verify_*.py
